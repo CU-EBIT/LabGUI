@@ -8,7 +8,6 @@ from pyqtgraph.dockarea.Dock import DockLabel
 
 #  * import due to just being things from Qt
 from ..utils.qt_helper import *
-from ..utils.data_client import BaseDataClient
 
 _red_ = '#B94700'
 _green_ = '#546223'
@@ -109,7 +108,7 @@ def get_tracked_value(key, use_callbacks=True):
         value = callbacks.get_value(key)
         if value is not None:
             return value
-    client = BaseDataClient()
+    client = make_client()
     value = client.get_value(key)
     callbacks.values[key] = value
     return value
