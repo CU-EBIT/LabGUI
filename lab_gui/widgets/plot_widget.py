@@ -378,7 +378,7 @@ class Settings(BaseSettings):
         self.axis_name = 'Source Pressure (mbar)'
         self.title_fmt = 'Latest: {:.2e}'
         self.title_fmter = lambda x: self.title_fmt.format(x)
-        self._default_option = self.source_key
+        self._default_options_ = {'source_key': self.source_key}
 
         # A help string to show in the help menu
         self.help_text = 'Log Length: Length of time shown on the plot\n'+\
@@ -413,7 +413,8 @@ class Settings(BaseSettings):
             client = make_client()
             _map = client.get_all()
             option = setting._option
-            old_selected = setting.get_value()
+            _default_option = self._default_options_[key] if key in self._default_options_ else setting.get_value()
+            old_selected = _default_option
             if not old_selected or len(old_selected) == 0:
                 old_selected = getattr(self, key)
             
@@ -435,8 +436,6 @@ class Settings(BaseSettings):
             option.addItems(opts_str)
             if old_selected in keys:
                 option.setCurrentText(old_selected)
-            elif self._default_option in keys:
-                option.setCurrentText(self._default_option)
             if key in self._options_callbacks_:
                 option.activated.connect(self._options_callbacks_[key])
 
@@ -473,10 +472,10 @@ class Settings(BaseSettings):
         for key in values.keys():
             if hasattr(self, key) and key in self._names_:
                 setattr(self, key, values[key])
+            self._default_options_[key] = values[key]
         if hasattr(self, 'source_key'):
             if self.source_key == None or self.source_key == 'None' or self.source_key.strip() == '':
                 self.source_key = None
-            self._default_option = self.source_key
 
 plot_colours = [(245,102,0), (185,71,0), (84,98,35), (239,219,178)]
 avgs_colours = [(82,45,128), (46,26,71), (0,32,91), (0,94,184)]
