@@ -519,7 +519,10 @@ class FigureModule(Module):
 class BetterAxisItem(AxisItem):
 
     def __init__(self, orientation='left', pen=None, textPen=None, tickPen=None, linkView=None, parent=None, maxTickLength=-5, showValues=True, text='', units='', unitPrefix='', **args):
-        super().__init__(orientation, pen, textPen, tickPen, linkView, parent, maxTickLength, showValues, text, units, unitPrefix, **args)
+        try:
+            super().__init__(orientation, pen, textPen, tickPen, linkView, parent, maxTickLength, showValues, text, units, unitPrefix, **args)
+        except: # Support for newer versions of pyqtgraph which don't have text, units, unitPrefix
+            super().__init__(orientation, pen, textPen, tickPen, linkView, parent, maxTickLength, showValues, **args)
         self.tick_fmt = '{:.2e}'
         self.scale_fn = lambda x:x
 
