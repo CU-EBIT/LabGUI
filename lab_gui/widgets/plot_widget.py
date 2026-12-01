@@ -6,8 +6,6 @@ import socket
 from datetime import datetime
 import time
 
-import scipy.signal as signal
-
 import threading
 
 import pyqtgraph as pg
@@ -46,10 +44,8 @@ def get_value_log(key, start=1, end=0, since=None, until=None):
         # Assemble message based on parameters
         message = LogServer.make_request_message(key, start, end, since, until)
 
-        # print(f"Sending {message}")
         # Send message to server
         client_socket.send(message.encode())
-        # print(f"Sent {message}")
         
         read = b'' # Build the response, by combining recv calls
         data = client_socket.recv(LogServer.MAX_PACKET_SIZE)  # receive response
@@ -90,9 +86,6 @@ def get_value_log(key, start=1, end=0, since=None, until=None):
             x1,y1 = zip(*sorted(zip(_x,_y)))
             values[0] = list(x1)
             values[1] = list(y1)
-    # print(f'Read: {len(values)} ({valid})')
-    # if valid:
-    #     print(values[0][0],values[1][0])
     return valid, values
 
 _plots = {} # Map of the data logs
@@ -101,8 +94,7 @@ _max_points = 1e6
 
 def smooth_average(array):
     '''Returns a smoothed version of array'''
-    b, a = signal.butter(1, 0.05)
-    return signal.filtfilt(b, a, array)
+    return numpy.ones_like(array)*numpy.mean(array)
 
 def pre_fill(key, start, end=0):
     plots = _plots[key]
@@ -115,16 +107,17 @@ def pre_fill(key, start, end=0):
 
         # If we were valid, stuff the values into the array,
         # We do have a maxiumum number of values of _max_points however
-        size = min(len(_x), _max_points)
+        max_size = int(_max_points)
+        size = min(len(_x), max_size)
 
-        times = numpy.full(int(_max_points), _x[0]) # Pre-populate array with the start values
-        values = numpy.full(int(_max_points), _y[0])
-        times[:size] = _x
-        values[:size] = _y
+        times = numpy.full(max_size, _x[0]) # Pre-populate array with the start values
+        values = numpy.full(max_size, _y[0])
+        times[:size] = _x[:size]
+        values[:size] = _y[:size]
 
         plots[0] = times
         plots[1] = values
-        plots[2] = smooth_average(values)
+        plots[2] = numpy.copy(values)
         plots[3] = True # Mark the plot as having been initialised
         plots[4] = size # treat as having rolled back size times
 
@@ -159,12 +152,16 @@ def roll_plot_values(plots, value, timestamp):
     if not existing: # First time we back-fill the arrays with initial value
         times = numpy.full(int(_max_points), timestamp[0])
         values = numpy.full(int(_max_points), value[0])
-        avgs = smooth_average(values)
+        avgs = numpy.full(int(_max_points), value[0])
         plots[3] = True
         plots[4] = 0 # clear rolled status
     else: # Otherwise we roll back the arrays, and append the new value to the end
         timestamp = numpy.array(timestamp)
         value = numpy.array(value)
+
+        if len(timestamp) > _max_points:
+            timestamp = timestamp[-int(_max_points):]
+            value = value[-int(_max_points):]
         
         length = len(timestamp)
         times = numpy.roll(times,-length)
@@ -172,10 +169,10 @@ def roll_plot_values(plots, value, timestamp):
         avgs = numpy.roll(avgs,-length)
 
         times[-length:] = timestamp
+        avgs[-length:] = smooth_average(value)
         values[-length:] = value
         plots[4] = plots[4] + 1 # Increment rolled status
-    # Finally update the arrays
-    avgs[-100:] = smooth_average(values[-200:])[-100:]
+
     plots[0] = times
     plots[1] = values
     plots[2] = avgs
@@ -747,24 +744,26 @@ class Plot(QWidget):
             if self.cull_x_axis:
                 end = times[-1] - self.settings.log_length * 3600.0
                 max_end = len(times) - rolled - 1
-                last = numpy.argwhere(times < end)
-                if len(last) > 2:
-                    self.start_index = last[-2][0]
-                else:
-                    self.start_index = 0
+                self.start_index = numpy.argmin(numpy.abs(times-end))
                 self.start_index = max(self.start_index, max_end)
                 times = times[self.start_index:]
             else:
                 self.start_index = 0
             
+            values = values[self.start_index:] * self.settings.scale
+
             # If we do show average, then compute that next
             if self.show_avg:
-                avgs = avgs[self.start_index:] * self.settings.scale
+                avgs = numpy.copy(values)
+                N = len(avgs)
+                N2 = N//20
+                if N2>0:
+                    for i in range(0, N, N2):
+                        avgs[i:i+N2] = numpy.mean(values[i:i+N2])
                 avg = plots[1]
                 avg.setData(times, avgs)
 
             # And finally get the plot and update it
-            values = values[self.start_index:] * self.settings.scale
             raw = plots[0]
             raw.setData(times, values)
 
