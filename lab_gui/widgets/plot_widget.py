@@ -6,8 +6,6 @@ import socket
 from datetime import datetime
 import time
 
-import scipy.signal as signal
-
 import threading
 
 import pyqtgraph as pg
@@ -17,8 +15,8 @@ from ..utils.qt_helper import *
 from ..utils.data_client import BaseDataClient
 from ..utils.data_server import LogServer
 
-from ..modules.module import ClientWrapper, BetterAxisItem, BaseSettings
-from .base_control_widgets import register_tracked_key, get_tracked_value, addCrossHairs
+from ..modules.module import BetterAxisItem, BaseSettings
+from .base_control_widgets import register_tracked_key, get_tracked_value, addCrossHairs, make_client
 
 LOG_ACCESS = True
 
@@ -54,18 +52,21 @@ def get_value_log(key, start=1, end=0, since=None, until=None):
         while data:
             read += data
             data = client_socket.recv(LogServer.MAX_PACKET_SIZE)  # receive response
-        packet = read
-        # If we are a combined packet, we have these as header and footer
-        s = read.index(LogServer.HEADER)
-        e = read.index(LogServer.FOOTER)
-        if s >= 0 and e >= 0:
-            packet = read[s + len(LogServer.HEADER):e]
-        else:
+        if read.endswith(b'error!'):
             packet = b'error!'
+        else:
+            packet = read
+            # If we are a combined packet, we have these as header and footer
+            s = read.index(LogServer.HEADER)
+            e = read.index(LogServer.FOOTER)
+            if s >= 0 and e >= 0:
+                packet = read[s + len(LogServer.HEADER):e]
+            else:
+                packet = b'error!'
 
         client_socket.close()  # close the connection
     except Exception as err:
-        print(f'Log Update Error: {err}')
+        print(f'Log Update Error for {key}: {err}')
         return False, []
 
     # If we got b'error!', then it wasn't a valid response
@@ -85,7 +86,6 @@ def get_value_log(key, start=1, end=0, since=None, until=None):
             x1,y1 = zip(*sorted(zip(_x,_y)))
             values[0] = list(x1)
             values[1] = list(y1)
-        
     return valid, values
 
 _plots = {} # Map of the data logs
@@ -94,8 +94,7 @@ _max_points = 1e6
 
 def smooth_average(array):
     '''Returns a smoothed version of array'''
-    b, a = signal.butter(1, 0.05)
-    return signal.filtfilt(b, a, array)
+    return numpy.ones_like(array)*numpy.mean(array)
 
 def pre_fill(key, start, end=0):
     plots = _plots[key]
@@ -108,16 +107,17 @@ def pre_fill(key, start, end=0):
 
         # If we were valid, stuff the values into the array,
         # We do have a maxiumum number of values of _max_points however
-        size = min(len(_x), _max_points)
+        max_size = int(_max_points)
+        size = min(len(_x), max_size)
 
-        times = numpy.full(int(_max_points), _x[0]) # Pre-populate array with the start values
-        values = numpy.full(int(_max_points), _y[0])
-        times[:size] = _x
-        values[:size] = _y
+        times = numpy.full(max_size, _x[0]) # Pre-populate array with the start values
+        values = numpy.full(max_size, _y[0])
+        times[:size] = _x[:size]
+        values[:size] = _y[:size]
 
         plots[0] = times
         plots[1] = values
-        plots[2] = smooth_average(values)
+        plots[2] = numpy.copy(values)
         plots[3] = True # Mark the plot as having been initialised
         plots[4] = size # treat as having rolled back size times
 
@@ -152,12 +152,16 @@ def roll_plot_values(plots, value, timestamp):
     if not existing: # First time we back-fill the arrays with initial value
         times = numpy.full(int(_max_points), timestamp[0])
         values = numpy.full(int(_max_points), value[0])
-        avgs = smooth_average(values)
+        avgs = numpy.full(int(_max_points), value[0])
         plots[3] = True
         plots[4] = 0 # clear rolled status
     else: # Otherwise we roll back the arrays, and append the new value to the end
         timestamp = numpy.array(timestamp)
         value = numpy.array(value)
+
+        if len(timestamp) > _max_points:
+            timestamp = timestamp[-int(_max_points):]
+            value = value[-int(_max_points):]
         
         length = len(timestamp)
         times = numpy.roll(times,-length)
@@ -165,10 +169,10 @@ def roll_plot_values(plots, value, timestamp):
         avgs = numpy.roll(avgs,-length)
 
         times[-length:] = timestamp
+        avgs[-length:] = smooth_average(value)
         values[-length:] = value
         plots[4] = plots[4] + 1 # Increment rolled status
-    # Finally update the arrays
-    avgs[-100:] = smooth_average(values[-200:])[-100:]
+
     plots[0] = times
     plots[1] = values
     plots[2] = avgs
@@ -371,7 +375,7 @@ class Settings(BaseSettings):
         self.axis_name = 'Source Pressure (mbar)'
         self.title_fmt = 'Latest: {:.2e}'
         self.title_fmter = lambda x: self.title_fmt.format(x)
-        self._default_option = self.source_key
+        self._default_options_ = {'source_key': self.source_key}
 
         # A help string to show in the help menu
         self.help_text = 'Log Length: Length of time shown on the plot\n'+\
@@ -403,10 +407,11 @@ class Settings(BaseSettings):
         super().make_option_dropdown(setting, key)
 
         def on_update():
-            client = ClientWrapper()
+            client = make_client()
             _map = client.get_all()
             option = setting._option
-            old_selected = setting.get_value()
+            _default_option = self._default_options_[key] if key in self._default_options_ else setting.get_value()
+            old_selected = _default_option
             if not old_selected or len(old_selected) == 0:
                 old_selected = getattr(self, key)
             
@@ -428,8 +433,6 @@ class Settings(BaseSettings):
             option.addItems(opts_str)
             if old_selected in keys:
                 option.setCurrentText(old_selected)
-            elif self._default_option in keys:
-                option.setCurrentText(self._default_option)
             if key in self._options_callbacks_:
                 option.activated.connect(self._options_callbacks_[key])
 
@@ -466,10 +469,10 @@ class Settings(BaseSettings):
         for key in values.keys():
             if hasattr(self, key) and key in self._names_:
                 setattr(self, key, values[key])
+            self._default_options_[key] = values[key]
         if hasattr(self, 'source_key'):
-            if self.source_key == 'None' or self.source_key.strip() == '':
+            if self.source_key == None or self.source_key == 'None' or self.source_key.strip() == '':
                 self.source_key = None
-            self._default_option = self.source_key
 
 plot_colours = [(245,102,0), (185,71,0), (84,98,35), (239,219,178)]
 avgs_colours = [(82,45,128), (46,26,71), (0,32,91), (0,94,184)]
@@ -481,7 +484,7 @@ class Plot(QWidget):
 
         self.show_avg = True # Whether we include a smoothed plot
 
-        self.client = ClientWrapper()
+        self.client = make_client()
 
         self.settings = Settings() # Settings object we use
 
@@ -741,24 +744,26 @@ class Plot(QWidget):
             if self.cull_x_axis:
                 end = times[-1] - self.settings.log_length * 3600.0
                 max_end = len(times) - rolled - 1
-                last = numpy.argwhere(times < end)
-                if len(last) > 2:
-                    self.start_index = last[-2][0]
-                else:
-                    self.start_index = 0
+                self.start_index = numpy.argmin(numpy.abs(times-end))
                 self.start_index = max(self.start_index, max_end)
                 times = times[self.start_index:]
             else:
                 self.start_index = 0
             
+            values = values[self.start_index:] * self.settings.scale
+
             # If we do show average, then compute that next
             if self.show_avg:
-                avgs = avgs[self.start_index:] * self.settings.scale
+                avgs = numpy.copy(values)
+                N = len(avgs)
+                N2 = N//20
+                if N2>0:
+                    for i in range(0, N, N2):
+                        avgs[i:i+N2] = numpy.mean(values[i:i+N2])
                 avg = plots[1]
                 avg.setData(times, avgs)
 
             # And finally get the plot and update it
-            values = values[self.start_index:] * self.settings.scale
             raw = plots[0]
             raw.setData(times, values)
 
