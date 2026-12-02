@@ -614,7 +614,12 @@ class MQTTClient(BaseDataClient):
     
     def get_value(self, key):
         from ..widgets import base_control_widgets
-        return base_control_widgets.callbacks.get_value(key)
+        value = base_control_widgets.callbacks.get_value(key)
+        if value is None:
+            self.get_all()
+        if value is None and key in MQTTClient.all_values:
+            return MQTTClient.all_values[key]
+        return value
     
     def get_all(self):
         now = time.time()
